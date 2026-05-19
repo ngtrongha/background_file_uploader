@@ -39,6 +39,7 @@ class UploadWorker(
         const val KEY_STATUS_CODE = "status_code"
         const val KEY_RESPONSE = "response"
         const val KEY_ERROR = "error"
+        const val MAX_RETRY_ATTEMPTS = 3
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -61,9 +62,9 @@ class UploadWorker(
         }
 
         try {
-            performUpload(uploadRequest)
+            return@withContext performUpload(uploadRequest)
         } catch (e: Exception) {
-            Result.failure(
+            return@withContext Result.failure(
                 workDataOf(
                     KEY_UPLOAD_ID to uploadRequest.uploadId,
                     KEY_STATUS to UploadStatus.FAILED.toMap(),
@@ -188,8 +189,24 @@ class UploadWorker(
                 )
             }
         } catch (e: IOException) {
+            // Check retry count to prevent infinite retries
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                // Max retries reached, show failure notification
+                if (request.showNotification) {
+                    showCompletionNotification(request, false)
+                }
+                return Result.failure(
+                    workDataOf(
+                        KEY_UPLOAD_ID to request.uploadId,
+                        KEY_STATUS to UploadStatus.FAILED.toMap(),
+                        KEY_ERROR to "Upload failed after $MAX_RETRY_ATTEMPTS retries: ${e.message}"
+                    )
+                )
+            }
+
+            // Update notification to show retry in progress (not failure)
             if (request.showNotification) {
-                showCompletionNotification(request, false)
+                updateRetryNotification(request, runAttemptCount + 1)
             }
 
             return Result.retry()
@@ -254,6 +271,21 @@ class UploadWorker(
             title,
             description,
             isSuccess
+        )
+        notificationHelper.showNotification(
+            notificationHelper.getNotificationId(request.uploadId),
+            notification
+        )
+    }
+
+    private fun updateRetryNotification(request: UploadRequest, attemptNumber: Int) {
+        val title = request.notificationTitle ?: "Uploading file"
+        val description = "Retrying... (Attempt $attemptNumber of $MAX_RETRY_ATTEMPTS)"
+        val notification = notificationHelper.buildProgressNotification(
+            request.uploadId,
+            title,
+            description,
+            -1  // -1 = indeterminate progress
         )
         notificationHelper.showNotification(
             notificationHelper.getNotificationId(request.uploadId),

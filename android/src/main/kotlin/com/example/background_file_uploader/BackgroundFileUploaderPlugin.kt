@@ -1,6 +1,7 @@
 package com.example.background_file_uploader
 
 import android.content.Context
+import androidx.lifecycle.Observer
 import androidx.work.*
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
@@ -10,6 +11,7 @@ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** BackgroundFileUploaderPlugin */
 class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
@@ -22,8 +24,9 @@ class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
     private var progressEventSink: EventChannel.EventSink? = null
     private var resultEventSink: EventChannel.EventSink? = null
 
-    // Track active uploads
+    // Track active uploads and their observers to prevent memory leaks
     private val activeUploads = ConcurrentHashMap<String, UUID>()
+    private val workObservers = ConcurrentHashMap<UUID, Observer<WorkInfo>>()
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         context = flutterPluginBinding.applicationContext
@@ -109,18 +112,34 @@ class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
             val uploadWorkRequest = OneTimeWorkRequestBuilder<UploadWorker>()
                 .setInputData(inputData)
                 .setConstraints(constraints)
+                .setBackoffCriteria(
+                    BackoffPolicy.EXPONENTIAL,
+                    WorkRequest.MIN_BACKOFF_MILLIS,
+                    TimeUnit.MILLISECONDS
+                )
                 .build()
 
             // Track the work
             activeUploads[uploadRequest.uploadId] = uploadWorkRequest.id
+            val workId = uploadWorkRequest.id
 
-            // Observe work progress
-            workManager.getWorkInfoByIdLiveData(uploadWorkRequest.id)
-                .observeForever { workInfo ->
-                    if (workInfo != null) {
-                        handleWorkProgress(uploadRequest.uploadId, workInfo)
+            // Create observer that auto-removes itself when work is finished
+            val observer = Observer<WorkInfo> { workInfo ->
+                if (workInfo != null) {
+                    handleWorkProgress(uploadRequest.uploadId, workInfo)
+                    // Remove observer when work completes
+                    if (workInfo.state.isFinished) {
+                        workManager.getWorkInfoByIdLiveData(workId).removeObserver(observer)
+                        workObservers.remove(workId)
                     }
                 }
+            }
+
+            // Store observer reference for cleanup
+            workObservers[workId] = observer
+
+            // Observe work progress
+            workManager.getWorkInfoByIdLiveData(workId).observeForever(observer)
 
             // Enqueue work
             workManager.enqueue(uploadWorkRequest)
@@ -135,6 +154,11 @@ class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
         val workId = activeUploads[uploadId]
         if (workId != null) {
             workManager.cancelWorkById(workId)
+            // Clean up observer to prevent memory leak
+            workObservers[workId]?.let { observer ->
+                workManager.getWorkInfoByIdLiveData(workId).removeObserver(observer)
+                workObservers.remove(workId)
+            }
             activeUploads.remove(uploadId)
             result.success(true)
         } else {

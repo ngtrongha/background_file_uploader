@@ -2,88 +2,95 @@ import Foundation
 
 class UploadManager: NSObject {
     static let shared = UploadManager()
-    
+
     private var session: URLSession!
     private var activeTasks: [String: URLSessionUploadTask] = [:]
     private var uploadData: [String: UploadTaskData] = [:]
+    private var retryCount: [String: Int] = [:]
     private var progressCallbacks: [(UploadProgressData) -> Void] = []
     private var resultCallbacks: [(UploadResultData) -> Void] = []
-    
+
+    private let maxRetryAttempts = 3
+
     private override init() {
         super.init()
-        
+
         let config = URLSessionConfiguration.background(withIdentifier: "com.example.background_file_uploader")
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
-        
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+
         session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
-    
+
     func addProgressCallback(_ callback: @escaping (UploadProgressData) -> Void) {
         progressCallbacks.append(callback)
     }
-    
+
     func addResultCallback(_ callback: @escaping (UploadResultData) -> Void) {
         resultCallbacks.append(callback)
     }
-    
+
     func uploadFile(taskData: UploadTaskData) throws -> String {
         let fileURL = URL(fileURLWithPath: taskData.filePath)
-        
+
         guard FileManager.default.fileExists(atPath: taskData.filePath) else {
             throw NSError(domain: "UploadManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "File not found"])
         }
-        
+
         // Create multipart form data
         let boundary = "Boundary-\(UUID().uuidString)"
         let multipartData = createMultipartBody(fileURL: fileURL, taskData: taskData, boundary: boundary)
-        
+
         // Save multipart data to temp file
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try multipartData.write(to: tempURL)
-        
+
         // Create request
         var request = URLRequest(url: URL(string: taskData.url)!)
         request.httpMethod = taskData.method
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        
+
         // Add custom headers
         for (key, value) in taskData.headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        
+
         // Create upload task
         let uploadTask = session.uploadTask(with: request, fromFile: tempURL)
-        
+
         // Store task data
         activeTasks[taskData.uploadId] = uploadTask
         uploadData[taskData.uploadId] = taskData
-        
+        retryCount[taskData.uploadId] = 0
+
         // Start upload
         uploadTask.resume()
-        
+
         return taskData.uploadId
     }
-    
+
     func cancelUpload(uploadId: String) -> Bool {
         guard let task = activeTasks[uploadId] else {
             return false
         }
-        
+
         task.cancel()
         activeTasks.removeValue(forKey: uploadId)
         uploadData.removeValue(forKey: uploadId)
-        
+        retryCount.removeValue(forKey: uploadId)
+
         NotificationManager.shared.cancelNotification(uploadId: uploadId)
-        
+
         return true
     }
-    
+
     func getUploadStatus(uploadId: String) -> UploadProgressData? {
         guard let task = activeTasks[uploadId] else {
             return nil
         }
-        
+
         let status: UploadStatusEnum
         switch task.state {
         case .running:
@@ -97,7 +104,7 @@ class UploadManager: NSObject {
         @unknown default:
             status = .queued
         }
-        
+
         return UploadProgressData(
             uploadId: uploadId,
             bytesUploaded: task.countOfBytesSent,
@@ -105,42 +112,132 @@ class UploadManager: NSObject {
             status: status
         )
     }
-    
+
     private func createMultipartBody(fileURL: URL, taskData: UploadTaskData, boundary: String) -> Data {
         var body = Data()
         let boundaryPrefix = "--\(boundary)\r\n"
-        
+
         // Add form fields
         for (key, value) in taskData.fields {
             body.append(boundaryPrefix.data(using: .utf8)!)
             body.append("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n".data(using: .utf8)!)
             body.append("\(value)\r\n".data(using: .utf8)!)
         }
-        
+
         // Add file
         body.append(boundaryPrefix.data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"\(taskData.fileFieldName)\"; filename=\"\(fileURL.lastPathComponent)\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
-        
+
         if let fileData = try? Data(contentsOf: fileURL) {
             body.append(fileData)
         }
-        
+
         body.append("\r\n".data(using: .utf8)!)
         body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-        
+
         return body
     }
-    
+
     private func notifyProgress(_ progress: UploadProgressData) {
         for callback in progressCallbacks {
             callback(progress)
         }
     }
-    
+
     private func notifyResult(_ result: UploadResultData) {
         for callback in resultCallbacks {
             callback(result)
+        }
+    }
+
+    private func retryUpload(uploadId: String) {
+        guard let taskData = uploadData[uploadId] else { return }
+
+        let currentRetry = retryCount[uploadId] ?? 0
+        guard currentRetry < maxRetryAttempts else {
+            // Max retries reached, fail the upload
+            let result = UploadResultData(
+                uploadId: uploadId,
+                status: .failed,
+                statusCode: nil,
+                response: nil,
+                error: "Upload failed after \(maxRetryAttempts) retries"
+            )
+            notifyResult(result)
+
+            if taskData.showNotification {
+                NotificationManager.shared.showCompletionNotification(
+                    uploadId: uploadId,
+                    title: taskData.notificationTitle ?? "Upload failed",
+                    description: "Upload failed after \(maxRetryAttempts) retries",
+                    isSuccess: false
+                )
+            }
+            return
+        }
+
+        retryCount[uploadId] = currentRetry + 1
+
+        // Update notification to show retry
+        if taskData.showNotification {
+            NotificationManager.shared.showRetryNotification(
+                uploadId: uploadId,
+                title: taskData.notificationTitle ?? "Uploading file",
+                description: "Retrying... (Attempt \(currentRetry + 1) of \(maxRetryAttempts))"
+            )
+        }
+
+        // Retry after delay (exponential backoff)
+        let delay = pow(2.0, Double(currentRetry)) // 2, 4, 8 seconds
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.performRetry(uploadId: uploadId, taskData: taskData)
+        }
+    }
+
+    private func performRetry(uploadId: String, taskData: UploadTaskData) {
+        let fileURL = URL(fileURLWithPath: taskData.filePath)
+
+        guard FileManager.default.fileExists(atPath: taskData.filePath) else {
+            let result = UploadResultData(
+                uploadId: uploadId,
+                status: .failed,
+                statusCode: nil,
+                response: nil,
+                error: "File not found"
+            )
+            notifyResult(result)
+            return
+        }
+
+        // Create new upload task
+        let boundary = "Boundary-\(UUID().uuidString)"
+        let multipartData = createMultipartBody(fileURL: fileURL, taskData: taskData, boundary: boundary)
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try multipartData.write(to: tempURL)
+
+            var request = URLRequest(url: URL(string: taskData.url)!)
+            request.httpMethod = taskData.method
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+            for (key, value) in taskData.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+
+            let uploadTask = session.uploadTask(with: request, fromFile: tempURL)
+            activeTasks[uploadId] = uploadTask
+            uploadTask.resume()
+        } catch {
+            let result = UploadResultData(
+                uploadId: uploadId,
+                status: .failed,
+                statusCode: nil,
+                response: nil,
+                error: error.localizedDescription
+            )
+            notifyResult(result)
         }
     }
 }
@@ -186,14 +283,35 @@ extension UploadManager: URLSessionDelegate, URLSessionTaskDelegate, URLSessionD
         guard let uploadId = activeTasks.first(where: { $0.value == task })?.key else {
             return
         }
-        
+
+        // Get taskData before cleanup
         let taskData = uploadData[uploadId]
-        
+
+        // Clean up task tracking
+        activeTasks.removeValue(forKey: uploadId)
+        uploadData.removeValue(forKey: uploadId)
+
         if let error = error {
             // Log error
             NSLog("[UploadWorker] Upload Failed - ID: %@, Error: %@", uploadId, error.localizedDescription)
-            
-            // Upload failed
+
+            // Check if it's a retryable error (network related)
+            let nsError = error as NSError
+            let isRetryable = nsError.domain == NSURLErrorDomain && (
+                nsError.code == NSURLErrorTimedOut ||
+                nsError.code == NSURLErrorCannotFindHost ||
+                nsError.code == NSURLErrorCannotConnectToHost ||
+                nsError.code == NSURLErrorNetworkConnectionLost ||
+                nsError.code == NSURLErrorNotConnectedToInternet
+            )
+
+            if isRetryable {
+                // Retry the upload
+                retryUpload(uploadId: uploadId)
+                return
+            }
+
+            // Non-retryable error, fail immediately
             let result = UploadResultData(
                 uploadId: uploadId,
                 status: .failed,
@@ -201,9 +319,9 @@ extension UploadManager: URLSessionDelegate, URLSessionTaskDelegate, URLSessionD
                 response: nil,
                 error: error.localizedDescription
             )
-            
+
             notifyResult(result)
-            
+
             if taskData?.showNotification == true {
                 let title = taskData?.notificationTitle ?? "Upload failed"
                 NotificationManager.shared.showCompletionNotification(
@@ -213,13 +331,15 @@ extension UploadManager: URLSessionDelegate, URLSessionTaskDelegate, URLSessionD
                     isSuccess: false
                 )
             }
+
+            retryCount.removeValue(forKey: uploadId)
         } else if let httpResponse = task.response as? HTTPURLResponse {
             // Log success
             NSLog("[UploadWorker] Upload Completed - ID: %@, Status Code: %ld, URL: %@", uploadId, httpResponse.statusCode, httpResponse.url?.absoluteString ?? "unknown")
-            
+
             // Upload completed
             let isSuccess = (200...299).contains(httpResponse.statusCode)
-            
+
             let result = UploadResultData(
                 uploadId: uploadId,
                 status: isSuccess ? .completed : .failed,
@@ -227,13 +347,13 @@ extension UploadManager: URLSessionDelegate, URLSessionTaskDelegate, URLSessionD
                 response: nil,
                 error: isSuccess ? nil : "HTTP \(httpResponse.statusCode)"
             )
-            
+
             notifyResult(result)
-            
+
             if taskData?.showNotification == true {
                 let title = taskData?.notificationTitle ?? (isSuccess ? "Upload complete" : "Upload failed")
                 let description = taskData?.notificationDescription ?? URL(fileURLWithPath: taskData?.filePath ?? "").lastPathComponent
-                
+
                 NotificationManager.shared.showCompletionNotification(
                     uploadId: uploadId,
                     title: title,
@@ -241,11 +361,9 @@ extension UploadManager: URLSessionDelegate, URLSessionTaskDelegate, URLSessionD
                     isSuccess: isSuccess
                 )
             }
+
+            retryCount.removeValue(forKey: uploadId)
         }
-        
-        // Cleanup
-        activeTasks.removeValue(forKey: uploadId)
-        uploadData.removeValue(forKey: uploadId)
     }
     
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

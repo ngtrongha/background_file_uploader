@@ -53,4 +53,20 @@ class NotificationManager {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
     }
+
+    func showRetryNotification(uploadId: String, title: String, description: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = description
+        content.sound = nil
+
+        let identifier = "upload_\(uploadId)"
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error = error {
+                print("Failed to show retry notification: \(error.localizedDescription)")
+            }
+        }
+    }
 }

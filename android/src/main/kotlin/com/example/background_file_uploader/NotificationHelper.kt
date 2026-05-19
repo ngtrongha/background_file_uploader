@@ -38,14 +38,21 @@ class NotificationHelper(private val context: Context) {
         progress: Int,
         maxProgress: Int = 100
     ): android.app.Notification {
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(description)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setProgress(maxProgress, progress, false)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+
+        // Handle indeterminate progress (progress < 0)
+        if (progress < 0) {
+            builder.setProgress(0, 0, true)
+        } else {
+            builder.setProgress(maxProgress, progress, false)
+        }
+
+        return builder.build()
     }
 
     fun buildCompletedNotification(

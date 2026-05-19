@@ -1,33 +1,33 @@
 import Flutter
 import UIKit
 
-public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
-    private var progressEventSink: FlutterEventSink?
-    private var resultEventSink: FlutterEventSink?
-    
+public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin {
+    private static var progressSink: FlutterEventSink?
+    private static var resultSink: FlutterEventSink?
+
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "background_file_uploader", binaryMessenger: registrar.messenger())
         let instance = BackgroundFileUploaderPlugin()
         registrar.addMethodCallDelegate(instance, channel: channel)
-        
+
         // Set up progress event channel
         let progressEventChannel = FlutterEventChannel(name: "background_file_uploader/progress", binaryMessenger: registrar.messenger())
-        progressEventChannel.setStreamHandler(instance)
-        
+        progressEventChannel.setStreamHandler(ProgressStreamHandler())
+
         // Set up result event channel
         let resultEventChannel = FlutterEventChannel(name: "background_file_uploader/result", binaryMessenger: registrar.messenger())
-        resultEventChannel.setStreamHandler(instance)
-        
+        resultEventChannel.setStreamHandler(ResultStreamHandler())
+
         // Set up callbacks for upload manager
         UploadManager.shared.addProgressCallback { progress in
-            instance.progressEventSink?(progress.toDictionary())
+            progressSink?(progress.toDictionary())
         }
-        
+
         UploadManager.shared.addResultCallback { result in
-            instance.resultEventSink?(result.toDictionary())
+            resultSink?(result.toDictionary())
         }
     }
-    
+
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
         case "uploadFile":
@@ -36,7 +36,7 @@ public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStrea
                 return
             }
             uploadFile(args: args, result: result)
-            
+
         case "cancelUpload":
             guard let args = call.arguments as? [String: Any],
                   let uploadId = args["uploadId"] as? String else {
@@ -44,7 +44,7 @@ public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStrea
                 return
             }
             cancelUpload(uploadId: uploadId, result: result)
-            
+
         case "getUploadStatus":
             guard let args = call.arguments as? [String: Any],
                   let uploadId = args["uploadId"] as? String else {
@@ -52,15 +52,15 @@ public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStrea
                 return
             }
             getUploadStatus(uploadId: uploadId, result: result)
-            
+
         default:
             result(FlutterMethodNotImplemented)
         }
     }
-    
+
     private func uploadFile(args: [String: Any], result: @escaping FlutterResult) {
         let taskData = UploadTaskData(from: args)
-        
+
         do {
             let uploadId = try UploadManager.shared.uploadFile(taskData: taskData)
             result(uploadId)
@@ -68,12 +68,12 @@ public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStrea
             result(FlutterError(code: "UPLOAD_FAILED", message: error.localizedDescription, details: nil))
         }
     }
-    
+
     private func cancelUpload(uploadId: String, result: @escaping FlutterResult) {
         let success = UploadManager.shared.cancelUpload(uploadId: uploadId)
         result(success)
     }
-    
+
     private func getUploadStatus(uploadId: String, result: @escaping FlutterResult) {
         if let progress = UploadManager.shared.getUploadStatus(uploadId: uploadId) {
             result(progress.toDictionary())
@@ -81,22 +81,29 @@ public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin, FlutterStrea
             result(nil)
         }
     }
-    
-    // MARK: - FlutterStreamHandler
-    
-    public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-        // Determine which stream this is based on the channel
-        if progressEventSink == nil {
-            progressEventSink = events
-        } else {
-            resultEventSink = events
-        }
+}
+
+// MARK: - Separate Stream Handlers
+class ProgressStreamHandler: NSObject, FlutterStreamHandler {
+    func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        BackgroundFileUploaderPlugin.progressSink = events
         return nil
     }
-    
-    public func onCancel(withArguments arguments: Any?) -> FlutterError? {
-        progressEventSink = nil
-        resultEventSink = nil
+
+    func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        BackgroundFileUploaderPlugin.progressSink = nil
+        return nil
+    }
+}
+
+class ResultStreamHandler: NSObject, FlutterStreamHandler {
+    func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        BackgroundFileUploaderPlugin.resultSink = events
+        return nil
+    }
+
+    func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        BackgroundFileUploaderPlugin.resultSink = nil
         return nil
     }
 }
