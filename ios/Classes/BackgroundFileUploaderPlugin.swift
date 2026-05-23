@@ -2,8 +2,8 @@ import Flutter
 import UIKit
 
 public class BackgroundFileUploaderPlugin: NSObject, FlutterPlugin {
-    private static var progressSink: FlutterEventSink?
-    private static var resultSink: FlutterEventSink?
+    fileprivate static var progressSink: FlutterEventSink?
+    fileprivate static var resultSink: FlutterEventSink?
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "background_file_uploader", binaryMessenger: registrar.messenger())
