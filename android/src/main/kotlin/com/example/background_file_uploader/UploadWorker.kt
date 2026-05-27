@@ -7,6 +7,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -77,11 +78,12 @@ class UploadWorker(
     private suspend fun performUpload(request: UploadRequest): Result {
         val file = File(request.filePath)
         if (!file.exists()) {
+            val fileName = file.name
             return Result.failure(
                 workDataOf(
                     KEY_UPLOAD_ID to request.uploadId,
                     KEY_STATUS to UploadStatus.FAILED.toMap(),
-                    KEY_ERROR to "File not found: ${request.filePath}"
+                    KEY_ERROR to "File not found: $fileName"
                 )
             )
         }
@@ -189,6 +191,11 @@ class UploadWorker(
                 )
             }
         } catch (e: IOException) {
+            // Propagate CancellationException to allow graceful cancellation
+            if (e is CancellationException) {
+                throw e
+            }
+
             // Check retry count to prevent infinite retries
             if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
                 // Max retries reached, show failure notification
@@ -210,6 +217,19 @@ class UploadWorker(
             }
 
             return Result.retry()
+        } catch (e: CancellationException) {
+            // Propagate cancellation gracefully
+            if (request.showNotification) {
+                showCompletionNotification(request, false)
+            }
+
+            return Result.failure(
+                workDataOf(
+                    KEY_UPLOAD_ID to request.uploadId,
+                    KEY_STATUS to UploadStatus.CANCELLED.toMap(),
+                    KEY_ERROR to "Upload cancelled"
+                )
+            )
         } catch (e: Exception) {
             if (request.showNotification) {
                 showCompletionNotification(request, false)

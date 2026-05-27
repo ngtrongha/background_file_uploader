@@ -15,13 +15,35 @@ import kotlin.test.Test
 
 internal class BackgroundFileUploaderPluginTest {
     @Test
-    fun onMethodCall_getPlatformVersion_returnsExpectedValue() {
+    fun onMethodCall_cancelUpload_missingUploadId_returnsError() {
         val plugin = BackgroundFileUploaderPlugin()
 
-        val call = MethodCall("getPlatformVersion", null)
+        val call = MethodCall("cancelUpload", null)
         val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
         plugin.onMethodCall(call, mockResult)
 
-        Mockito.verify(mockResult).success("Android " + android.os.Build.VERSION.RELEASE)
+        Mockito.verify(mockResult).error("INVALID_ARGUMENTS", "uploadId is required", null)
+    }
+
+    @Test
+    fun onMethodCall_getUploadStatus_missingUploadId_returnsError() {
+        val plugin = BackgroundFileUploaderPlugin()
+
+        val call = MethodCall("getUploadStatus", null)
+        val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(call, mockResult)
+
+        Mockito.verify(mockResult).error("INVALID_ARGUMENTS", "uploadId is required", null)
+    }
+
+    @Test
+    fun onMethodCall_unknownMethod_returnsNotImplemented() {
+        val plugin = BackgroundFileUploaderPlugin()
+
+        val call = MethodCall("unknownMethod", null)
+        val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(call, mockResult)
+
+        Mockito.verify(mockResult).notImplemented()
     }
 }

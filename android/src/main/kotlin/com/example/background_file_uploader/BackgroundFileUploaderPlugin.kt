@@ -1,6 +1,7 @@
 package com.example.background_file_uploader
 
 import android.content.Context
+import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.*
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -123,23 +124,11 @@ class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
             activeUploads[uploadRequest.uploadId] = uploadWorkRequest.id
             val workId = uploadWorkRequest.id
 
-            // Create observer that auto-removes itself when work is finished
-            val observer = Observer<WorkInfo> { workInfo ->
-                if (workInfo != null) {
-                    handleWorkProgress(uploadRequest.uploadId, workInfo)
-                    // Remove observer when work completes
-                    if (workInfo.state.isFinished) {
-                        workManager.getWorkInfoByIdLiveData(workId).removeObserver(observer)
-                        workObservers.remove(workId)
-                    }
-                }
-            }
-
-            // Store observer reference for cleanup
+            // Create and register observer
+            val workLiveData = workManager.getWorkInfoByIdLiveData(workId)
+            val observer = createWorkObserver(uploadRequest.uploadId, workId, workLiveData)
             workObservers[workId] = observer
-
-            // Observe work progress
-            workManager.getWorkInfoByIdLiveData(workId).observeForever(observer)
+            workLiveData.observeForever(observer)
 
             // Enqueue work
             workManager.enqueue(uploadWorkRequest)
@@ -147,6 +136,24 @@ class BackgroundFileUploaderPlugin : FlutterPlugin, MethodCallHandler {
             result.success(uploadRequest.uploadId)
         } catch (e: Exception) {
             result.error("UPLOAD_FAILED", "Failed to start upload: ${e.message}", null)
+        }
+    }
+
+    private fun createWorkObserver(
+        uploadId: String,
+        workId: UUID,
+        liveData: LiveData<WorkInfo>
+    ): Observer<WorkInfo> {
+        return object : Observer<WorkInfo> {
+            override fun onChanged(workInfo: WorkInfo) {
+                if (workInfo != null) {
+                    handleWorkProgress(uploadId, workInfo)
+                    if (workInfo.state.isFinished) {
+                        liveData.removeObserver(this)
+                        workObservers.remove(workId)
+                    }
+                }
+            }
         }
     }
 
