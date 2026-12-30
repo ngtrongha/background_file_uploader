@@ -96,7 +96,7 @@ class UploadWorker(
             val logging = HttpLoggingInterceptor { message ->
                 android.util.Log.d("UploadWorker", message)
             }.apply {
-                level = HttpLoggingInterceptor.Level.BODY
+                level = HttpLoggingInterceptor.Level.HEADERS
             }
 
             val client = OkHttpClient.Builder()
